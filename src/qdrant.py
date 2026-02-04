@@ -1,0 +1,296 @@
+# Description: This script is used to interact with the Qdrant vector search engine.
+
+from qdrant_client import QdrantClient, models
+from qdrant_client.models import PointStruct, HnswConfigDiff
+from sentence_transformers import SentenceTransformer
+import json
+import torch
+from transformers import CLIPProcessor, CLIPModel
+from document_database import DocumentDatabase
+from typing import List, Dict, Any
+import gc
+from dataclasses import dataclass
+import psutil
+import time
+from qdrant_client.http import models
+from collections import Counter
+import numpy as np
+from tqdm import tqdm
+
+
+@dataclass
+class ModelConfig:
+    """Configuration for models"""
+    bge_model: str = "BAAI/bge-large-en-v1.5"
+    clip_model: str = "openai/clip-vit-base-patch32"
+    batch_size: int = 32
+    max_length: int = 77
+    cache_size: int = 1000
+    memory_threshold: float = 0.9
+
+class QdrantManager:
+    def __init__(self, qdrant_url: str = "http://localhost:6333", timeout: int = 3600, initialize: bool = False):
+        self.qdrant_client = QdrantClient(
+            url=qdrant_url,
+            timeout=timeout,
+            prefer_grpc=False,  # Use HTTP instead of gRPC
+            https=False
+        )
+        self.db = DocumentDatabase()
+        self._setup_monitoring()
+        self._last_cleanup = time.time()
+        self._cleanup_interval = 3600
+        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        # Always initialize models as they're needed for search
+        self._initialize_models()
+        
+        if initialize:
+            self._initialize_collections()
+            self.upsert_data()
+
+    def __del__(self):
+        """Cleanup when the object is destroyed"""
+        try:
+            if hasattr(self, 'qdrant_client'):
+                self.qdrant_client.close()
+        except Exception as e:
+            print(f"Error closing Qdrant client: {e}")
+
+    def _setup_monitoring(self):
+        """Setup system monitoring"""
+        self.memory_threshold = ModelConfig.memory_threshold
+        self._monitor_memory()
+
+    def _monitor_memory(self):
+        """Monitor system memory usage"""
+        try:
+            memory = psutil.virtual_memory()
+            if memory.percent > self.memory_threshold * 100:
+                print(f"High memory usage detected: {memory.percent}%")
+                self._clean_cuda()
+                gc.collect()
+        except Exception as e:
+            print(f"Error monitoring memory: {e}")
+
+    def _initialize_models(self):
+        """Initialize models with memory optimizations"""
+        try:
+            # Initialize BGE Large model for text chunks
+            self.bge_model = SentenceTransformer(
+                ModelConfig.bge_model,
+                device=self.device
+            )
+            self.clip_processor = None
+            self.clip_model = None
+            # # Initialize CLIP model for cross-modal reranking
+            # self.clip_processor = CLIPProcessor.from_pretrained(
+            #     ModelConfig.clip_model,
+            #     torch_dtype=torch.float16 if self.device == "cuda" else torch.float32
+            # )
+            # self.clip_model = CLIPModel.from_pretrained(
+            #     ModelConfig.clip_model,
+            #     torch_dtype=torch.float16 if self.device == "cuda" else torch.float32,
+            #     device_map="auto"
+            # ).eval()
+            print("Models initialized successfully")
+        except Exception as e:
+            print(f"Error initializing models: {e}")
+            raise
+
+    def _initialize_collections(self):
+        """Initialize Qdrant collections with optimized settings"""
+        try:
+            self.qdrant_client.delete_collection(collection_name='neo_tax_chunks')
+            self.qdrant_client.delete_collection(collection_name='neo_tax_imgs')
+            self.qdrant_client.delete_collection(collection_name='neo_tax_tables')
+
+            self.qdrant_client.create_collection(
+                collection_name="neo_tax_chunks",
+                vectors_config={"chunks": models.VectorParams(size=1024, distance=models.Distance.COSINE)},
+                hnsw_config=HnswConfigDiff(m=32, ef_construct=150)
+            )
+
+            self.qdrant_client.create_collection(
+                collection_name="neo_tax_imgs",
+                vectors_config={"images": models.VectorParams(size=512, distance=models.Distance.COSINE)},
+                hnsw_config=HnswConfigDiff(m=32, ef_construct=150)
+            )
+
+            self.qdrant_client.create_collection(
+                collection_name="neo_tax_tables",
+                vectors_config={"tables": models.VectorParams(size=512, distance=models.Distance.COSINE)},
+                hnsw_config=HnswConfigDiff(m=32, ef_construct=150)
+            )
+            print("Collections initialized successfully")
+        except Exception as e:
+            print(f"Error initializing collections: {e}")
+            raise
+        finally:
+            self._clean_cuda()
+
+    def _clean_cuda(self):
+        """Clean CUDA memory"""
+        gc.collect()
+        torch.cuda.empty_cache()
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+
+    def _batch_generator(self, data, batch_size):
+        for i in range(0, len(data), batch_size):
+            yield data[i:i + batch_size]
+
+    def upsert_data(self):
+        """Upsert data from SQLite to Qdrant collections with on-the-fly embedding generation and batching"""
+        try:
+            #TODO: CHANGE STATUS HERE TO CORRECT ONCE RE-CHUNKING IS DONE
+            chunk_rows = self.db.get_chunks("EMBEDDING_COMPLETED")
+            # image_rows = self.db.get_images(DocumentDatabase.Status.EMBEDDING_COMPLETED)
+            # table_rows = self.db.get_tables(DocumentDatabase.Status.EMBEDDING_COMPLETED)
+            # form_rows = self.db.get_forms(DocumentDatabase.Status.EMBEDDING_COMPLETED)
+            
+            # Process chunks with BGE Large in batches
+            batch_size = ModelConfig.batch_size
+            for batch in tqdm(self._batch_generator(chunk_rows, batch_size), desc="Upserting data..."):
+                points = []
+                for row in batch:
+                    doc_id = row.get("DocumentId")
+                    chunk_id = row.get("ChunkId")
+                    point_id = doc_id * 1000 + chunk_id
+                    points.append(PointStruct(
+                        id=point_id,
+                        vector={'chunks': np.frombuffer(row.get('Embedding'), dtype=np.float32)},
+                        payload={
+                            "type": "chunk",
+                            "chunk_id": row.get("ChunkId"),
+                            "document_id": row.get("DocumentId"),
+                            #"figure_refs": json.loads(figure_refs_json) if figure_refs_json else []
+                        }
+                    ))
+                self.qdrant_client.upsert(collection_name='neo_tax_chunks', points=points, wait=True)
+                self._clean_cuda()
+
+            # Process images and tables with CLIP in batches
+            # for collection, rows in [('neo_tax_imgs', image_rows), ('neo_tax_tables', table_rows)]:
+            #     for batch in self._batch_generator(rows, batch_size):
+            #         points = []
+            #         for row in batch:
+            #             if collection == 'neo_tax_imgs':
+            #                 img_id, doc_id, doc_name, img_type, img_number, img_data, metadata_json, alt_text = row
+            #             else:
+            #                 tbl_id, doc_id, doc_name, tbl_number, tbl_img, markdown, metadata_json, alt_text = row
+            #                 img_data = tbl_img
+                        
+            #             decoded_image = self.processor.decode_image(img_data)
+            #             if decoded_image is None:
+            #                 continue
+
+            #             inputs = self.clip_processor(images=decoded_image, return_tensors="pt").to(self.device)
+            #             with torch.no_grad():
+            #                 features = self.clip_model.get_image_features(**inputs)
+            #             embedding = features.cpu().numpy()
+
+            #             point_id = doc_id * 1000 + (img_number if collection == 'neo_tax_imgs' else tbl_number)
+            #             points.append(PointStruct(
+            #                 id=point_id,
+            #                 vector={'images' if collection == 'neo_tax_imgs' else 'tables': embedding[0].tolist()},
+            #                 payload={
+            #                     "type": "image" if collection == 'neo_tax_imgs' else "table",
+            #                     "doc_name": doc_name,
+            #                     "document_id": doc_id,
+            #                     "item_id": img_id if collection == 'neo_tax_imgs' else tbl_id,
+            #                     "item_number": img_number if collection == 'neo_tax_imgs' else tbl_number,
+            #                     "metadata": json.loads(metadata_json) if metadata_json else {},
+            #                     "alt_text": alt_text
+            #                 }
+            #             ))
+            #         self.qdrant_client.upsert(collection_name=collection, points=points, wait=True)
+            #         self._clean_cuda()
+
+            print("Data upserted successfully to Qdrant collections")
+            return True
+        except Exception as e:
+            print(f"Error upserting data to Qdrant: {e}")
+            return False
+        finally:
+            self._clean_cuda()
+
+    def encode_query_bge(self, query: str):
+        """Encode query for text retrieval (BGE)"""
+        return self.bge_model.encode(query).tolist()
+
+    def encode_query_clip(self, query: str):
+        """Encode query for image/table retrieval (CLIP)"""
+        clip_inputs = self.clip_processor(
+            text=query,
+            return_tensors="pt",
+            padding=True,
+            truncation=True,
+            max_length=77
+        ).to(self.device)
+        with torch.no_grad():
+            clip_emb = self.clip_model.get_text_features(**clip_inputs)
+        return clip_emb[0].cpu().numpy().tolist()
+
+    def _check_collection_status(self, collection_name: str) -> bool:
+        """Check if a collection exists and has points"""
+        try:
+            collection_info = self.qdrant_client.get_collection(collection_name=collection_name)
+            return collection_info.points_count > 0
+        except Exception:
+            return False
+
+    def query_qdrant(self, query: str, top_k: int = 5) -> Dict[str, List]:
+        """Hybrid search with BGE for text, CLIP for images/tables, then CLIP reranking"""
+        try:
+            # Check collection status
+            collections_status = {
+                "neo_tax_chunks": self._check_collection_status("neo_tax_chunks"),
+                "neo_tax_imgs": self._check_collection_status("neo_tax_imgs"),
+                "neo_tax_tables": self._check_collection_status("neo_tax_tables")
+            }
+            
+            if not any(collections_status.values()):
+                print("No collections found with data. Please run execute_qdrant() first.")
+                return {"results": []}
+
+            # Text retrieval with BGE - increase limit to get more context
+            chunk_results = []
+            if collections_status["neo_tax_chunks"]:
+                chunk_results = self.qdrant_client.query_points(
+                    collection_name="neo_tax_chunks",
+                    query=self.encode_query_bge(query),
+                    using="chunks",
+                    limit=top_k * 4,  # Increased to get more context
+                    with_payload=True,
+                    with_vectors=True
+                ).points
+           
+            return self.get_results(chunk_results)
+        except Exception as e:
+            print(f"Error in search: {e}")
+            return {"results": []}
+        finally:
+            # Clean up resources
+            self._clean_cuda()
+
+    def get_results(self, qdrant_results):
+        chunks = []
+        with self.db.get_connection() as conn:
+            for points in qdrant_results:
+                for i in range(-3, 3):
+                    chunks.append(self.db.get_chunk_by_id(points.payload.get('chunk_id') + i))
+        return chunks
+
+def get_qdrant():
+    """Main function to execute Qdrant operations"""
+    try:
+        qdrant_manager = QdrantManager(initialize=True)
+        print("Qdrant operations completed successfully")
+        return qdrant_manager
+    except Exception as e:
+        print(f"Error in execute_qdrant: {e}")
+        raise
+
+if __name__ == "__main__":
+    qdrant = get_qdrant()
+    #results = qdrant.query_qdrant("Information about taxes?")

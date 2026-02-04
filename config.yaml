@@ -1,0 +1,25 @@
+#-------------------------------------------------------------------------------------------
+#  Copyright (c) 2016-2025.  SupportVectors AI Lab
+#
+#  This code is part of the training material, and therefore part of the intellectual property.
+#  It may not be reused or shared without the explicit, written permission of SupportVectors.
+#
+#  Use is limited to the duration and purpose of the training at SupportVectors.
+#
+#  Author: SupportVectors AI Training
+#-------------------------------------------------------------------------------------------
+
+team: NeoNova
+
+paths:
+  data: "${HOME}/tyree/tax_rag/corpus"
+
+models:
+  english-sentence-encoder: all-MiniLM-L6-v2
+  ollama: qwen3:8b
+
+urls:
+  ollama-host: http://127.0.0.1:11435/api/generate
+
+feature-flags:
+  save-images: false
