@@ -12,7 +12,7 @@
 team: NeoNova
 
 paths:
-  data: "${HOME}/tyree/tax_rag/corpus"
+  data: "${HOME}/projects/modern_search/corpus"
 
 models:
   english-sentence-encoder: all-MiniLM-L6-v2

@@ -119,11 +119,12 @@ class ContentGenerator:
             return {"text_response":response}
         except Exception as e:
             logger.error(f'{e}: {e.with_traceback}')
+            return {"text_response": "An error occurred while generating the response."}
 
-cg = ContentGenerator()
-db = DocumentDatabase(initialize_tables = False)
-chunks = ''
-for i in range(100,120):
-    chunks += db.get_chunk_by_id(i).get("ChunkText")
-result = cg.get_qa_pairs(chunks)
+# cg = ContentGenerator()
+# db = DocumentDatabase(initialize_tables = False)
+# chunks = ''
+# for i in range(100,120):
+#     chunks += db.get_chunk_by_id(i).get("ChunkText")
+# result = cg.get_qa_pairs(chunks)
 

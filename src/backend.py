@@ -22,18 +22,23 @@ def search_documents(request: QueryRequest):
 
     # Get results from Qdrant
     qdrant_results = qdrant_manager.query_qdrant(query_text)
-    if qdrant_results:
-        qdrant_results = qdrant_results[:20]
-        document_ids = set()
-        chunks = []
-        for res in qdrant_results:
-            document_ids.add(res.get("DocumentId"))
-            chunks.append(res.get("ChunkText"))
-        response = content_generator.get_chunk_response(query_text, chunks)
+    response = {}
+    if isinstance(qdrant_results, list) and qdrant_results:
+        hits = [res for res in qdrant_results[:20] if res is not None]
+        document_ids = list({res.DocumentId for res in hits})
+        chunks = [res.ChunkText for res in hits]
+        response["text_response"] = content_generator.get_chunk_response(query_text, chunks)
+        
         query_documents = db.get_document_by_id(document_ids)
-        response["query_documents"] = query_documents
-        return {"response": response}
-    return "Results not found for the query."
+        query_forms = db.get_forms_by_document_id(document_ids)
+        
+        response["query_documents"] = {
+            doc_id: doc.model_dump() if doc is not None else None
+            for doc_id, doc in query_documents.items()
+        }
+        response["query_forms"] =  [form.model_dump() if form is not None else None
+            for form in query_forms]
+    return {"response": response}
 
 
 

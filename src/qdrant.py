@@ -6,6 +6,7 @@ from sentence_transformers import SentenceTransformer
 import json
 import torch
 from transformers import CLIPProcessor, CLIPModel
+from contracts import Status
 from document_database import DocumentDatabase
 from typing import List, Dict, Any
 import gc
@@ -143,7 +144,7 @@ class QdrantManager:
         """Upsert data from SQLite to Qdrant collections with on-the-fly embedding generation and batching"""
         try:
             #TODO: CHANGE STATUS HERE TO CORRECT ONCE RE-CHUNKING IS DONE
-            chunk_rows = self.db.get_chunks("EMBEDDING_COMPLETED")
+            chunk_rows = self.db.get_chunks(Status.EMBEDDING_COMPLETED)
             # image_rows = self.db.get_images(DocumentDatabase.Status.EMBEDDING_COMPLETED)
             # table_rows = self.db.get_tables(DocumentDatabase.Status.EMBEDDING_COMPLETED)
             # form_rows = self.db.get_forms(DocumentDatabase.Status.EMBEDDING_COMPLETED)
@@ -153,17 +154,16 @@ class QdrantManager:
             for batch in tqdm(self._batch_generator(chunk_rows, batch_size), desc="Upserting data..."):
                 points = []
                 for row in batch:
-                    doc_id = row.get("DocumentId")
-                    chunk_id = row.get("ChunkId")
-                    point_id = doc_id * 1000 + chunk_id
+                    if row.Embedding is None or not isinstance(row.Embedding, bytes):
+                        continue
+                    point_id = row.DocumentId * 1000 + row.ChunkId
                     points.append(PointStruct(
                         id=point_id,
-                        vector={'chunks': np.frombuffer(row.get('Embedding'), dtype=np.float32)},
+                        vector={'chunks': np.frombuffer(row.Embedding, dtype=np.float32)},
                         payload={
                             "type": "chunk",
-                            "chunk_id": row.get("ChunkId"),
-                            "document_id": row.get("DocumentId"),
-                            #"figure_refs": json.loads(figure_refs_json) if figure_refs_json else []
+                            "chunk_id": row.ChunkId,
+                            "document_id": row.DocumentId,
                         }
                     ))
                 self.qdrant_client.upsert(collection_name='neo_tax_chunks', points=points, wait=True)
@@ -275,10 +275,9 @@ class QdrantManager:
 
     def get_results(self, qdrant_results):
         chunks = []
-        with self.db.get_connection() as conn:
-            for points in qdrant_results:
-                for i in range(-3, 3):
-                    chunks.append(self.db.get_chunk_by_id(points.payload.get('chunk_id') + i))
+        for points in qdrant_results:
+            for i in range(-3, 3):
+                chunks.append(self.db.get_chunk_by_id(points.payload.get('chunk_id') + i))
         return chunks
 
 def get_qdrant():
@@ -292,5 +291,6 @@ def get_qdrant():
         raise
 
 if __name__ == "__main__":
+    pass
     qdrant = get_qdrant()
-    #results = qdrant.query_qdrant("Information about taxes?")
+    results = qdrant.query_qdrant("Information about taxes?")

@@ -98,15 +98,17 @@ class Embedder:
             self._clean_cuda()
     
     def process_incomplete_chunks(self):
-        cids, embeddings = [], []
-        for row in tqdm(self.db.get_chunks(), desc="Processing Chunks..."):
-            cids.append(row.get('ChunkId'))
-            embd = self.generate_text_embeddings_bge(row.get('ChunkText'))
-            embeddings.append(embd)
-        chunk_ids = self.db.insert_embedding_by_chunk_id( cids, embeddings)
-
+        chunk_ids, embeddings = [], []
+        BATCH_SIZE  = 300
+        chunks  = self.db.get_chunks()
+        for i in tqdm(range(0, len(chunks), BATCH_SIZE), desc="Processing Chunks..."):
+            batch = chunks[i:i + BATCH_SIZE]
+            cids = []
+            for idx, row in enumerate(batch, start = i):
+                cids.append(row.ChunkId)
+                embd = self.generate_text_embeddings_bge([row.ChunkText])
+                embeddings.append(embd)
+            chunk_ids.extend(self.db.insert_embedding_by_chunk_id( cids, embeddings))
         logger.debug(f"Stored {len(embeddings)} embeddings for {len(chunk_ids)} chunk IDs.")
         
 
-embd = Embedder()
-embd.process_incomplete_chunks()

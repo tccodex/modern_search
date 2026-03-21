@@ -5,8 +5,10 @@ from langchain_community.embeddings import HuggingFaceBgeEmbeddings
 from transformers import AutoTokenizer, AutoModel
 import torch
 import re
-from typing import List, Dict, Any
-from document_database import *
+from typing import List, Dict, Any, Tuple
+
+from contracts import Status, DocumentModel
+from document_database import DocumentDatabase
 from loguru import logger
 
 IMAGE_RESOLUTION_SCALE = 2.0
@@ -47,25 +49,27 @@ class Chunker:
         documents = db.get_documents()
         return documents
     
-    def _chunk_text(self, data) -> List[Dict]:
+    def _chunk_text(self, data: List[DocumentModel]) -> Tuple[List[int], List[int]]:
         """Chunk text and identify associated figure/table references."""
         if not data:
-            return []
+            return [], []
         chunk_ids, document_ids = [], []
         for row in data:
-            text = row.get('PlainTextContent', '')
+            text = row.PlainTextContent or ''
             if not text:
                 continue
             chunks = self.chunker.split_text(text)
 
             db = DocumentDatabase(initialize_tables=False)
-            chunk_data = [{'DocumentId': row['DocumentId'], 'ChunkText': chunk } for chunk in chunks]
+            chunk_data = [{'DocumentId': row.DocumentId, 'ChunkText': chunk} for chunk in chunks]
             chunk_ids.extend(db.insert_chunks(chunk_data))
-            document_ids.append(row['DocumentId'])
+            logger.info(f'Chunked DocumentId {row.DocumentId} into {len(chunks)} chunks with ChunkIds: {chunk_ids[-len(chunks):]}'  )
+            document_ids.append(row.DocumentId)
+            db.update_document_status([row.DocumentId], Status.CHUNKING_COMPLETED)
         self.clean_cuda()
         return chunk_ids, document_ids
 
-    def _update_document_status(self, document_ids, status = DocumentDatabase.Status.PROCESSING_COMPLETED):
+    def _update_document_status(self, document_ids: List[int], status: Status = Status.PROCESSING_COMPLETED):
         db = DocumentDatabase(initialize_tables=False)
         updated_ids = db.update_document_status(document_ids, status)
         return updated_ids

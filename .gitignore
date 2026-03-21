@@ -2,3 +2,5 @@ corpus/
 logs/
 resources/
 *.db
+TAX_RAG.egg-info/
+__pycache__/

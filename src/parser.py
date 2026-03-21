@@ -1,21 +1,19 @@
+import torch
 import gc
-import base64
 import os
 import time
-import tempfile
 from tqdm import tqdm
 
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 
 from loguru import logger
-from concurrent.futures import ThreadPoolExecutor
 from docling.document_converter import DocumentConverter, PdfFormatOption, InputFormat
 from docling.datamodel.base_models import InputFormat
 from docling.datamodel.pipeline_options import PdfPipelineOptions
 
 from document_database import DocumentDatabase
-from utils.docling_utils import *
+from utils.docling_utils import process_tables, process_images, process_forms
 
 
 class PDFParser:
@@ -120,7 +118,7 @@ class PDFParser:
         log_ctx.info(f"Successfully stored text and obtained document_id {document_id}.")
         
         chunk_ids, table_ids, image_ids, form_ids = [], [], [], []
-
+ 
         tables = process_tables(document, self.device,)
         if not tables:
             logger.info(f"No valid tables processed or found.")
@@ -138,8 +136,8 @@ class PDFParser:
             image_ids =  self.db.insert_images(document_id, images)
             log_ctx.debug(f'Inserted {len(image_ids)} images @ {[img.get('page_no', None) for img in images]}.')
             log_ctx.info(f'Successfully processed {len(image_ids)} images.')
-        
-        forms = process_forms(document)
+
+        forms = process_forms(document, file_path)
         if not forms:
             logger.info(f"No valid forms processed or found.")
         else:
@@ -168,12 +166,13 @@ class PDFParser:
 
 def main():
     processor = PDFParser()
-    corpus_dir = "/home/devops/tyree/tax_rag/corpus/"
+    corpus_dir = "/home/tchrisp/projects/modern_search/corpus/"
     i = 1
     for file in tqdm(os.listdir(corpus_dir), desc=f"Processing file {i} of {len(os.listdir(corpus_dir))}..."):
         processor.process_pdf( corpus_dir + file)
         i+=1
 
 if __name__ == "__main__":
-    main()
+    pass
+    #main()
 

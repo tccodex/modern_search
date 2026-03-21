@@ -1,5 +1,5 @@
 [project]
-name = "TAX_RAG"
+name = "modern_search"
 version = "0.1.0"
 description = "A multimodal RAG implementation for PDFs"
 readme = "README.md"
@@ -11,6 +11,7 @@ dependencies = [
     "docling>=2.15.1",
     "faiss-cpu>=1.10.0",
     "fastapi>=0.115.14",
+    "img2pdf>=0.6.3",
     "langchain-community>=0.3.19",
     "langchain-experimental>=0.3.4",
     "langchain-text-splitters>=0.3.6",
@@ -18,13 +19,16 @@ dependencies = [
     "matplotlib>=3.10.3",
     "numpy>=2.2.3",
     "pdf2image>=1.17.0",
+    "pdftitle>=0.20",
     "pypdf2>=3.0.1",
     "pyyaml>=6.0.2",
     "qdrant-client>=1.14.3",
     "sentence-transformers>=3.4.1",
     "streamlit>=1.52.2",
+    "streamlit-image-zoom>=0.0.4",
     "tdqm>=0.0.1",
     "torch>=2.6.0",
+    "tqdm>=4.67.1",
 ]
 
 [build-system]

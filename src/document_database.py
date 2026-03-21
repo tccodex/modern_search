@@ -1,30 +1,31 @@
 import sqlite3
-from time import timezone
-import numpy as np
 import json
-from typing import List, Dict, Any, Optional, Tuple
-from enum import Enum
+from typing import List, Dict, Any, Optional
 from loguru import logger
 
+from contracts import (
+    Status,
+    DocumentModel,
+    ChunkModel,
+    ImageModel,
+    TableDataModel,
+    FormModel,
+    MetadataModel,
+)
 
 
 class DocumentDatabase:
-    ''' Status messages
-        Parser checks file storage and if document is not in table, then parse it
-        For Document table:
-            Parser will parse documents and add a row for each document with the Status: NOT_STARTED,
-            Chunker will select documents with Status NOT_STARTED, chunk them, then update Status to EMBEDDING_COMPLETED
-        For Chunk table:
-            Chunker will chunk documents and add a row for each chunk with the Status: NOT_STARTED,
-            Embedder will select chunks with Status NOT_STARTED, embed them, then update Status to EMBEDDING_COMPLETED
-        
-    '''
-    class Status(Enum):
-        NOT_STARTED = 'NOT_STARTED',
-        IN_PROGRESS = 'IN_PROGRESS',
-        CHUNKING_COMPLETED = 'CHUNKING_COMPLETED',
-        EMBEDDING_COMPLETED = 'EMBEDDING_COMPLETED',
-        PROCESSING_COMPLETED = 'PROCESSING_COMPLETED'
+    """SQLite-backed document store.
+
+    Manages persistence for documents, chunks, images, tables, forms, and
+    metadata.  Processing state is tracked via :class:`contracts.Status`.
+
+    Example:
+        db = DocumentDatabase()
+        doc_id = db.insert_document({"filename": "report", "document_type": "PDF", "document": doc})
+        chunks = db.get_chunks()  # List[ChunkModel]
+    """
+
 
     def __init__(self, db_name='document_database.db', initialize_tables = True):
         self.db_name = db_name
@@ -49,6 +50,7 @@ class DocumentDatabase:
                         FileName TEXT NOT NULL,
                         DocumentType TEXT NOT NULL,
                         PlainTextContent TEXT,
+                        BlobStorageURI TEXT,
                         CreatedAt TIMESTAMP DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'NOW', 'localtime')),
                         UpdatedAt TIMESTAMP DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'NOW', 'localtime')),
                         Status TEXT CHECK (Status IN ('NOT_STARTED', 'IN_PROGRESS', 'CHUNKING_COMPLETED', 'EMBEDDING_COMPLETED', 'PROCESSING_COMPLETED'))
@@ -114,6 +116,7 @@ class DocumentDatabase:
                         FormId INTEGER PRIMARY KEY AUTOINCREMENT,
                         Base64Encoding BLOB NOT NULL,
                         FormText BLOB NOT NULL,
+                        FormTitle TEXT,
                         DocumentId INTEGER NOT NULL,
                         PageNo Integer,
                         CreatedAt TIMESTAMP DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'NOW', 'localtime')),
@@ -166,7 +169,7 @@ class DocumentDatabase:
                     document['filename'],
                     document['document_type'],
                     document['document'].export_to_markdown(),
-                    DocumentDatabase.Status.NOT_STARTED.name
+                    Status.NOT_STARTED.value
                 ))
                 conn.commit()
                 return cursor.lastrowid
@@ -194,7 +197,7 @@ class DocumentDatabase:
                             chunk['ChunkText'],
                             chunk.get('FigureRefs', None),
                             chunk.get('Embedding', None),
-                            DocumentDatabase.Status.NOT_STARTED.name
+                            Status.NOT_STARTED.value
                         ))
                         conn.commit()
                         inserted_ids.append(cursor.lastrowid)
@@ -229,7 +232,7 @@ class DocumentDatabase:
                             img['dpi'],
                             img.get('page_no', None),
                             img.get('alt_text', None),
-                            DocumentDatabase.Status.NOT_STARTED.name
+                            Status.NOT_STARTED.value
                         ))
 
                         conn.commit()
@@ -265,7 +268,7 @@ class DocumentDatabase:
                             json.dumps(tbl.get('bbox', {})),
                             tbl.get('page_no', None),
                             tbl.get('alt_text', None),
-                            DocumentDatabase.Status.NOT_STARTED.name
+                            Status.NOT_STARTED.value
                         ))
 
                         conn.commit()
@@ -289,14 +292,15 @@ class DocumentDatabase:
                 for frm in forms:
                     try:
                         cursor.execute('''
-                            INSERT INTO Form (Base64Encoding, FormText, DocumentId, PageNo, Status)
-                            VALUES (?, ?, ?, ?, ?)
+                            INSERT INTO Form (Base64Encoding, FormText, FormTitle, DocumentId, PageNo, Status)
+                            VALUES (?, ?, ?, ?, ?, ?)
                         ''', (
                             frm['page_base64'],
                             frm['form_text_full'],
+                            frm.get('form_title', None),
                             document_id,
                             frm.get('page_no', None),
-                            DocumentDatabase.Status.NOT_STARTED.name
+                            Status.NOT_STARTED.value
                         ))
 
                         conn.commit()
@@ -335,25 +339,25 @@ class DocumentDatabase:
             logger.error(f"Error inserting metadata: {e}")
         return inserted_ids
 
-    def get_documents(self) -> List[Dict[str, Any]]:
+    def get_documents(self) -> List[DocumentModel]:
         """
-        Retrieve all documents as a list of dictionaries.
+        Retrieve all documents as a list of DocumentModel instances.
         """
         try:
             with self.get_connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
                     "SELECT * FROM Document WHERE Status != ?",
-                    (DocumentDatabase.Status.PROCESSING_COMPLETED.name, ),
+                    (Status.PROCESSING_COMPLETED.value,),
                 )
                 columns = [description[0] for description in cursor.description]
                 rows = cursor.fetchall()
-                return [dict(zip(columns, row)) for row in rows]
+                return [DocumentModel(**dict(zip(columns, row))) for row in rows]
         except sqlite3.Error as e:
             logger.error(f"Error retrieving documents: {e}")
             return []
 
-    def get_images_not_completed(self) -> List[Dict[str, Any]]:
+    def get_images_not_completed(self) -> List[ImageModel]:
         """
         Retrieve all images whose Status is not EMBEDDING_COMPLETED.
         """
@@ -362,16 +366,16 @@ class DocumentDatabase:
                 cursor = conn.cursor()
                 cursor.execute(
                     "SELECT * FROM Image WHERE Status != ?",
-                    (DocumentDatabase.Status.EMBEDDING_COMPLETED.name,),
+                    (Status.EMBEDDING_COMPLETED.value,),
                 )
                 columns = [description[0] for description in cursor.description]
                 rows = cursor.fetchall()
-                return [dict(zip(columns, row)) for row in rows]
+                return [ImageModel(**dict(zip(columns, row))) for row in rows]
         except sqlite3.Error as e:
             logger.error(f"Error retrieving non-completed images: {e}")
             return []
 
-    def get_tables_not_completed(self) -> List[Dict[str, Any]]:
+    def get_tables_not_completed(self) -> List[TableDataModel]:
         """
         Retrieve all tables whose Status is not EMBEDDING_COMPLETED.
         """
@@ -380,16 +384,16 @@ class DocumentDatabase:
                 cursor = conn.cursor()
                 cursor.execute(
                     "SELECT * FROM TableData WHERE Status != ?",
-                    (DocumentDatabase.Status.EMBEDDING_COMPLETED.name,),
+                    (Status.EMBEDDING_COMPLETED.value,),
                 )
                 columns = [description[0] for description in cursor.description]
                 rows = cursor.fetchall()
-                return [dict(zip(columns, row)) for row in rows]
+                return [TableDataModel(**dict(zip(columns, row))) for row in rows]
         except sqlite3.Error as e:
             logger.error(f"Error retrieving non-completed tables: {e}")
             return []
 
-    def get_forms_not_completed(self) -> List[Dict[str, Any]]:
+    def get_forms_not_completed(self) -> List[FormModel]:
         """
         Retrieve all forms whose Status is not EMBEDDING_COMPLETED.
         """
@@ -398,20 +402,20 @@ class DocumentDatabase:
                 cursor = conn.cursor()
                 cursor.execute(
                     "SELECT * FROM Form WHERE Status != ?",
-                    (DocumentDatabase.Status.EMBEDDING_COMPLETED.name,),
+                    (Status.EMBEDDING_COMPLETED.value,),
                 )
                 columns = [description[0] for description in cursor.description]
                 rows = cursor.fetchall()
-                return [dict(zip(columns, row)) for row in rows]
+                return [FormModel(**dict(zip(columns, row))) for row in rows]
         except sqlite3.Error as e:
             logger.error(f"Error retrieving non-completed forms: {e}")
             return []
 
-    def get_document_by_id(self, document_ids: List[int]) -> Optional[Dict[str, Any]]:
+    def get_document_by_id(self, document_ids: List[int]) -> Dict[int, Optional[DocumentModel]]:
         """
-        Retrieve a single document by its ID.
+        Retrieve documents by their IDs, keyed by document ID.
         """
-        document_data = {}
+        document_data: Dict[int, Optional[DocumentModel]] = {}
         try:
             with self.get_connection() as conn:
                 cursor = conn.cursor()
@@ -420,73 +424,93 @@ class DocumentDatabase:
                     row = cursor.fetchone()
                     if row:
                         columns = [description[0] for description in cursor.description]
-                        document_data[document_id] = dict(zip(columns, row))
+                        document_data[document_id] = DocumentModel(**dict(zip(columns, row)))
+                    else:
+                        document_data[document_id] = None
                 return document_data
         except sqlite3.Error as e:
             logger.error(f"Error retrieving document by id: {e}")
-        return None
+        return document_data
 
-    def get_chunks(self, status: str = Status.NOT_STARTED.name) -> List[Dict[str, Any]]:
+    def get_chunks(self, status: Status = Status.NOT_STARTED) -> List[ChunkModel]:
         """
-        Retrieve all chunks as a list of dictionaries.
+        Retrieve all chunks with the given status.
         """
         try:
             with self.get_connection() as conn:
                 cursor = conn.cursor()
-                cursor.execute('SELECT * FROM Chunk WHERE STATUS = ?', (status,))
+                cursor.execute('SELECT * FROM Chunk WHERE STATUS = ?', (status.value,))
                 columns = [description[0] for description in cursor.description]
                 rows = cursor.fetchall()
-                return [dict(zip(columns, row)) for row in rows]
+                return [ChunkModel(**dict(zip(columns, row))) for row in rows]
         except sqlite3.Error as e:
             logger.error(f"Error retrieving chunks: {e}")
             return []
 
-    def get_images(self, status: str = Status.NOT_STARTED.name) -> List[Dict[str, Any]]:
+    def get_images(self, status: Status = Status.NOT_STARTED) -> List[ImageModel]:
         """
-        Retrieve all images as a list of dictionaries.
+        Retrieve all images with the given status.
         """
         try:
             with self.get_connection() as conn:
                 cursor = conn.cursor()
-                cursor.execute('SELECT * FROM Image WHERE STATUS = ?', (status,))
+                cursor.execute('SELECT * FROM Image WHERE STATUS = ?', (status.value,))
                 columns = [description[0] for description in cursor.description]
                 rows = cursor.fetchall()
-                return [dict(zip(columns, row)) for row in rows]
+                return [ImageModel(**dict(zip(columns, row))) for row in rows]
         except sqlite3.Error as e:
             logger.error(f"Error retrieving images: {e}")
             return []
 
-    def get_forms(self, status: str = Status.NOT_STARTED.name) -> List[Dict[str, Any]]:
+    def get_forms(self, status: Status = Status.NOT_STARTED) -> List[FormModel]:
         """
-        Retrieve all forms as a list of dictionaries.
+        Retrieve all forms with the given status.
         """
         try:
             with self.get_connection() as conn:
                 cursor = conn.cursor()
-                cursor.execute('SELECT * FROM Form WHERE STATUS = ?', (status,))
+                cursor.execute('SELECT * FROM Form WHERE STATUS = ?', (status.value,))
                 columns = [description[0] for description in cursor.description]
                 rows = cursor.fetchall()
-                return [dict(zip(columns, row)) for row in rows]
+                return [FormModel(**dict(zip(columns, row))) for row in rows]
+        except sqlite3.Error as e:
+            logger.error(f"Error retrieving forms: {e}")
+            return []
+        
+    def get_forms_by_document_id(self, document_ids: List[int]) -> List[FormModel]:
+        """
+        Retrieve all forms associated with a specific document ID.
+        """
+        try:
+            with self.get_connection() as conn:
+                forms = []
+                for document_id in document_ids:
+                    cursor = conn.cursor()
+                    cursor.execute('SELECT * FROM Form WHERE DocumentId = ?', (document_id,))
+                    columns = [description[0] for description in cursor.description]
+                    rows = cursor.fetchall()
+                    forms.extend(([FormModel(**dict(zip(columns, row))) for row in rows]) if rows else [])
+                return forms
         except sqlite3.Error as e:
             logger.error(f"Error retrieving forms: {e}")
             return []
 
-    def get_tables(self, status: str = Status.NOT_STARTED.name) -> List[Dict[str, Any]]:
+    def get_tables(self, status: Status = Status.NOT_STARTED) -> List[TableDataModel]:
         """
-        Retrieve all tables as a list of dictionaries.
+        Retrieve all tables with the given status.
         """
         try:
             with self.get_connection() as conn:
                 cursor = conn.cursor()
-                cursor.execute('SELECT * FROM TableData WHERE STATUS = ?', (status,))
+                cursor.execute('SELECT * FROM TableData WHERE STATUS = ?', (status.value,))
                 columns = [description[0] for description in cursor.description]
                 rows = cursor.fetchall()
-                return [dict(zip(columns, row)) for row in rows]
+                return [TableDataModel(**dict(zip(columns, row))) for row in rows]
         except sqlite3.Error as e:
             logger.error(f"Error retrieving tables: {e}")
             return []
 
-    def get_chunk_by_id(self, chunk_id: int) -> Optional[Dict[str, Any]]:
+    def get_chunk_by_id(self, chunk_id: int) -> Optional[ChunkModel]:
         """
         Retrieve a single chunk by its ID.
         """
@@ -497,12 +521,12 @@ class DocumentDatabase:
                 row = cursor.fetchone()
                 if row:
                     columns = [description[0] for description in cursor.description]
-                    return dict(zip(columns, row))
+                    return ChunkModel(**dict(zip(columns, row)))
         except sqlite3.Error as e:
             logger.error(f"Error retrieving chunk by id: {e}")
         return None
 
-    def get_image_by_id(self, image_id: int) -> Optional[Dict[str, Any]]:
+    def get_image_by_id(self, image_id: int) -> Optional[ImageModel]:
         """
         Retrieve a single image by its ID.
         """
@@ -513,12 +537,12 @@ class DocumentDatabase:
                 row = cursor.fetchone()
                 if row:
                     columns = [description[0] for description in cursor.description]
-                    return dict(zip(columns, row))
+                    return ImageModel(**dict(zip(columns, row)))
         except sqlite3.Error as e:
             logger.error(f"Error retrieving image by id: {e}")
         return None
 
-    def get_table_by_id(self, table_id: int) -> Optional[Dict[str, Any]]:
+    def get_table_by_id(self, table_id: int) -> Optional[TableDataModel]:
         """
         Retrieve a single table by its ID.
         """
@@ -529,12 +553,12 @@ class DocumentDatabase:
                 row = cursor.fetchone()
                 if row:
                     columns = [description[0] for description in cursor.description]
-                    return dict(zip(columns, row))
+                    return TableDataModel(**dict(zip(columns, row)))
         except sqlite3.Error as e:
             logger.error(f"Error retrieving table by id: {e}")
         return None
 
-    def get_form_by_id(self, form_id: int) -> Optional[Dict[str, Any]]:
+    def get_form_by_id(self, form_id: int) -> Optional[FormModel]:
         """
         Retrieve a single form by its ID.
         """
@@ -545,14 +569,14 @@ class DocumentDatabase:
                 row = cursor.fetchone()
                 if row:
                     columns = [description[0] for description in cursor.description]
-                    return dict(zip(columns, row))
+                    return FormModel(**dict(zip(columns, row)))
         except sqlite3.Error as e:
             logger.error(f"Error retrieving form by id: {e}")
         return None
 
-    def get_metadata(self) -> List[Dict[str, Any]]:
+    def get_metadata(self) -> List[MetadataModel]:
         """
-        Retrieve all metadata as a list of dictionaries.
+        Retrieve all metadata as a list of MetadataModel instances.
         """
         try:
             with self.get_connection() as conn:
@@ -560,12 +584,12 @@ class DocumentDatabase:
                 cursor.execute('SELECT * FROM Metadata')
                 columns = [description[0] for description in cursor.description]
                 rows = cursor.fetchall()
-                return [dict(zip(columns, row)) for row in rows]
+                return [MetadataModel(**dict(zip(columns, row))) for row in rows]
         except sqlite3.Error as e:
             logger.error(f"Error retrieving metadata: {e}")
             return []
 
-    def get_metadata_by_document_id(self, document_id: int) -> List[Dict[str, Any]]:
+    def get_metadata_by_document_id(self, document_id: int) -> List[MetadataModel]:
         """
         Retrieve all metadata for a given document ID.
         """
@@ -575,12 +599,12 @@ class DocumentDatabase:
                 cursor.execute('SELECT * FROM Metadata WHERE DocumentId = ?', (document_id,))
                 columns = [description[0] for description in cursor.description]
                 rows = cursor.fetchall()
-                return [dict(zip(columns, row)) for row in rows]
+                return [MetadataModel(**dict(zip(columns, row))) for row in rows]
         except sqlite3.Error as e:
             logger.error(f"Error retrieving metadata by document id: {e}")
             return []
     
-    def insert_embedding_by_chunk_id(self, chunk_ids, embeddings) -> List[Dict[str, Any]]:
+    def insert_embedding_by_chunk_id(self, chunk_ids: List[int], embeddings: List[Any]) -> List[int]:
         """
         Insert embedding by chunk Id
         """
@@ -592,7 +616,7 @@ class DocumentDatabase:
                     cursor.execute('Update Chunk '
                                     'SET Embedding = ?,'
                                     'Status = ? '
-                                    'WHERE ChunkId = ?', (embedding, DocumentDatabase.Status.EMBEDDING_COMPLETED.name, cid))
+                                    'WHERE ChunkId = ?', (embedding, Status.EMBEDDING_COMPLETED.value, cid))
                     conn.commit()
                     cids.append(cursor.lastrowid)
         except sqlite3.Error as e:
@@ -601,7 +625,7 @@ class DocumentDatabase:
         return cids
 
     # TODO: Add additional update_chunk_status, update_form_status, update_table_data
-    def update_document_status(self, document_ids: List[int], status: Status = Status.PROCESSING_COMPLETED) -> List[Dict[str, Any]]:
+    def update_document_status(self, document_ids: List[int], status: Status = Status.PROCESSING_COMPLETED) -> List[int]:
         """
         Updates the status of the specified document
         """
@@ -614,7 +638,7 @@ class DocumentDatabase:
                         "UPDATE Document "
                         "SET Status = ?, UpdatedAt = STRFTIME('%Y-%m-%d %H:%M:%f', 'NOW', 'localtime') "
                         "WHERE DocumentId = ?",
-                        (status.name, document_id),
+                        (status.value, document_id),
                     )
                     conn.commit()
                     updated_ids.append(document_id)
@@ -623,11 +647,11 @@ class DocumentDatabase:
             logger.error(f"Error updating documents: {e}")
             return []
 
-    def update_chunk_status(self, chunk_ids: [int], status: Status = Status.CHUNKING_COMPLETED) -> List[Dict[str, Any]]:
+    def update_chunk_status(self, chunk_ids: List[int], status: Status = Status.CHUNKING_COMPLETED) -> List[int]:
         """
         Updates the status of the specified chunk
         """
-        processed_ids = []
+        processed_ids: List[int] = []
         try:
             with self.get_connection() as conn:
                 cursor = conn.cursor()
@@ -636,7 +660,7 @@ class DocumentDatabase:
                         "UPDATE Chunk "
                         "SET Status = ?, UpdatedAt = STRFTIME('%Y-%m-%d %H:%M:%f', 'NOW', 'localtime') "
                         "WHERE ChunkId = ?",
-                        (status.name, id),
+                        (status.value, id),
                     )
                     processed_ids.append(id)
                 conn.commit()
@@ -645,7 +669,7 @@ class DocumentDatabase:
             return []
         return processed_ids
 
-    def update_form_status(self, form_ids: [int], status: Status = Status.EMBEDDING_COMPLETED) -> List[int]:
+    def update_form_status(self, form_ids: List[int], status: Status = Status.EMBEDDING_COMPLETED) -> List[int]:
         """
         Updates the status of the specified forms (by FormId)
         """
@@ -658,7 +682,7 @@ class DocumentDatabase:
                         "UPDATE Form "
                         "SET Status = ?, UpdatedAt = STRFTIME('%Y-%m-%d %H:%M:%f', 'NOW', 'localtime') "
                         "WHERE FormId = ?",
-                        (status.name, id),
+                        (status.value, id),
                     )
                     processed_ids.append(id)
                 conn.commit()
@@ -667,7 +691,7 @@ class DocumentDatabase:
             return []
         return processed_ids
 
-    def update_image_status(self, image_ids: [int], status: Status = Status.EMBEDDING_COMPLETED) -> List[int]:
+    def update_image_status(self, image_ids: List[int], status: Status = Status.EMBEDDING_COMPLETED) -> List[int]:
         """
         Updates the status of the specified images (by ImageId)
         """
@@ -680,7 +704,7 @@ class DocumentDatabase:
                         "UPDATE Image "
                         "SET Status = ?, UpdatedAt = STRFTIME('%Y-%m-%d %H:%M:%f', 'NOW', 'localtime') "
                         "WHERE ImageId = ?",
-                        (status.name, id),
+                        (status.value, id),
                     )
                     processed_ids.append(id)
                 conn.commit()
@@ -689,7 +713,7 @@ class DocumentDatabase:
             return []
         return processed_ids
 
-    def update_table_status(self, table_ids: [int], status: Status = Status.EMBEDDING_COMPLETED) -> List[int]:
+    def update_table_status(self, table_ids: List[int], status: Status = Status.EMBEDDING_COMPLETED) -> List[int]:
         """
         Updates the status of the specified tables (by TableId in TableData)
         """
@@ -702,7 +726,7 @@ class DocumentDatabase:
                         "UPDATE TableData "
                         "SET Status = ?, UpdatedAt = STRFTIME('%Y-%m-%d %H:%M:%f', 'NOW', 'localtime') "
                         "WHERE TableId = ?",
-                        (status.name, id),
+                        (status.value, id),
                     )
                     processed_ids.append(id)
                 conn.commit()

@@ -1,9 +1,13 @@
 import streamlit as st
 import requests
 import re
+import base64
+from io import BytesIO
+from PIL import Image
+from streamlit_image_zoom import image_zoom
 
 # --- Configuration ---
-API_URL = "http://localhost:8001/search"
+API_URL = "http://localhost:8003/search"
 PAGE_TITLE = "Semantic Search"
 PAGE_ICON = "🔍"
 
@@ -60,6 +64,15 @@ st.markdown(
     unsafe_allow_html=True
 )
 
+@st.dialog("Form Details", width="large")
+def enlarge_form(image, form_title, page_number):
+    st.subheader(form_title)
+    st.text(f"Page Number: {page_number}")
+    try:
+        st.image(image)
+    except Exception as e:
+        st.error(f"Error displaying form image: {e}")
+
 # --- Session State Initialization ---
 if "results" not in st.session_state:
     st.session_state.results = None
@@ -114,7 +127,6 @@ st.divider() # Separator before results area
 
 if st.session_state.results is not None:
     text_response = st.session_state.results.get("text_response", {})
-    
     scores = []
     # Check if results were found
     if not text_response: # Assuming if scores is empty, results are empty
@@ -122,38 +134,57 @@ if st.session_state.results is not None:
     else:
         st.write(text_response)
         query_documents = st.session_state.results.get("query_documents")
+        query_forms = st.session_state.results.get("query_forms")
         st.subheader(f"Search Results ({len(query_documents)} found):")
         # # Iterate through results
         # for idx, (score, content, doc_name, type_name) in enumerate(zip(scores, contents, doc_names, types)):
         #     alt_text = alt_texts[idx]
         #     extra = extra_content[idx]
         for idx, document in enumerate(query_documents):
-        #     # Use st.container with border for each card
             with st.container(border=True):
                 st.subheader(f"Result #{idx + 1}")
-                
-        #         # Display content based on type
-        #         if type_name == "table":
-        #             if extra:  # Table markdown
-        #                 st.markdown(extra, unsafe_allow_html=True)
-        #             if content:  # Table image
-        #                 st.image(content, caption=alt_text if alt_text else None, width=400)
-        #         elif type_name == "image":
-        #             if content:  # Image data
-        #                 st.image(content, caption=alt_text if alt_text else None, width=400)
-        #         else: # Chunk
-        #             if extra:  # Group summary
-        #                 # Remove the prefix if it exists using regex
-        #                 summary = re.sub(r'^Here is a (concise|concise and accurate) summary of the text:', '', extra)
-        #                 # Remove any leading newlines and whitespace
-        #                 summary = re.sub(r'^\s*\n\s*', '', summary).strip()
-        #                 st.write(summary)
-
-        #         # Footer with document name and score
                 document_data = query_documents.get(document)
-                st.caption(f"Document: {document_data.get("FileName")}" if document_data or document_data.get("FileName") else f"Document #{document}: Document name is not available.")
-            # # Add vertical space between containers
-                st.markdown("<br>", unsafe_allow_html=True)
+                st.caption(
+                    f"Document: {document_data.get('FileName')}"
+                    if document_data and document_data.get("FileName")
+                    else f"Document #{document}: Document name is not available."
+                )
+
+        cols_per_row = 3
+        idx = 0
+        for row_start in range(0, len(query_forms), cols_per_row):
+            row_forms = query_forms[row_start:row_start + cols_per_row]
+            cols = st.columns(len(row_forms))
+            for col, form in zip(cols, row_forms):
+                with col:
+                    with st.container(border=True):
+                        st.text(f"{form.get('FormTitle', 'Form Result')} (Page {form.get('PageNo', 'N/A')})")
+                        try:
+                            #st.text(form.get('Base64Encoding', ''))
+                            delimeter = form.get('Base64Encoding', '').find(',')
+                            image_enc = form.get('Base64Encoding', '')[delimeter+1:]
+                            image_data = base64.b64decode(image_enc)
+                            buffer = BytesIO(image_data)
+                            image = Image.open(buffer)
+                            image.load()
+                            buffer.close()
+                            image_zoom(
+                                image=image,
+                                mode="dragmove",  # Other options: "mousemove", "scroll", "both", "default"
+                                size=300,         # Display size of the image
+                                zoom_factor=1.0,  # Factor to zoom by
+                                keep_resolution=True # Use original resolution for zooming
+                            )
+                        except Exception as e:
+                            st.error(f"Error displaying image: {e}")
+                            
+                        if st.button(f"View Form Details", key=f"form_{idx}"):
+                            enlarge_form(
+                                image=image,
+                                form_title=form.get('FormTitle', 'Form Result'),
+                                page_number=form.get('PageNo', 'N/A')
+                            )
+                idx += 1
 
 else:
     # Initial state before any search
