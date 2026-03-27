@@ -15,11 +15,15 @@ paths:
   data: "${HOME}/projects/modern_search/corpus"
 
 models:
+  provider: claude
   english-sentence-encoder: all-MiniLM-L6-v2
   ollama: qwen3:8b
+  claude: claude-sonnet-4-6
 
 urls:
   ollama-host: http://127.0.0.1:11435/api/generate
+  qdrant-host: http://10.0.10.58:6333/
+
 
 feature-flags:
   save-images: false

@@ -7,20 +7,20 @@ from embedding import Embedder
 from content_generator import ContentGenerator
 from utils.load_config import load_config, get_config_value
 from qdrant import QdrantManager
-
+from aws.aws_session import AwsSession
+from tempfile import TemporaryDirectory as TempDirectory
+from loguru import logger
 # Instantiate clients
 
 
 
 def main():
-    GROUP_SIZE = 4 # Define how many chunks to summarize together
-
     config = load_config()
     corpus_directory = get_config_value(config,'paths', 'data')
     if not os.path.exists(corpus_directory):
         return
 
-    document_files = [os.path.join("corpus",f) for f in os.listdir(corpus_directory) if f.lower().endswith(('.pdf', '.doc', '.docx', '.txt'))]
+    
 
     def parse_files(document_files):
         parser = PDFParser()
@@ -42,12 +42,33 @@ def main():
     
     def upsert_qdrant():
         qdrant_manager = QdrantManager(initialize=True)
-
-    #parse_files(document_files)
-    #chunk_files()
-    #generate_content()
-    #generate_embeddings()
-    upsert_qdrant()
+        
+        
+    session = AwsSession(  
+        role_arn="arn:aws:iam::158179669543:role/s3-read-only", 
+        region_name="us-east-1") 
+    client = session.get_s3_client()
+    bucket = client.list_buckets()[1]
+    with TempDirectory() as temp_dir:
+        document_files = []
+        for i, aws_object in enumerate(client.list_objects(bucket_name=bucket)['Contents']):
+            object_aws = (client.get_object(bucket_name=bucket, object_name=aws_object['Key']))
+            with open(os.path.join(temp_dir, aws_object['Key']), 'wb') as f:
+                f.write(object_aws)
+            document_files.append(os.path.join(temp_dir, aws_object['Key']))
+            if i > 3:
+                break
+    #document_files = [os.path.join("corpus",f) for f in os.listdir(corpus_directory) if f.lower().endswith(('.pdf', '.doc', '.docx', '.txt'))]
+        parse_files(document_files)
+        logger.info("PARSE COMPLETE")
+        chunk_files()
+        logger.info("CHUNKING COMPLETE")
+        #generate_content()
+        logger.info("CONTENT GENERATION COMPLETE")
+        generate_embeddings()
+        logger.info("EMBEDDING GENERATION COMPLETE")
+        upsert_qdrant()
+        logger.info("QDRANT UPSERT COMPLETE")
 
 
 if __name__ == "__main__":

@@ -25,6 +25,10 @@ def get_data_dir():
      config = load_config()
      return os.path.expandvars(config['paths']['data'])
 
+def get_qdrant_host():
+    config = load_config()
+    return os.path.expandvars(config['urls']['qdrant-host'])
+
 def get_config_value(config, *keys):
     path_dict = config
     for key in keys:

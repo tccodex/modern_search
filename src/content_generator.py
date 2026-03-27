@@ -1,130 +1,104 @@
-from loguru import logger
-from langchain_community.llms import Ollama
-import requests
 import json
-from typing import List, Any
-from utils.load_config import load_config
-from prompts.system_prompts import *
+from typing import Any, List
+
 from loguru import logger
-from document_database import DocumentDatabase
 
-# OLLAMA_HOST=0.0.0.0:11435 ollama serve
-
+from llm.base import LLMBackend
+from llm.factory import LLMFactory
+from prompts.system_prompts import DERIVATIVE_PROMPT, QA_PROMPTS, RESPONSE_PROMPT
+from utils.load_config import load_config
 
 class ContentGenerator:
-    def __init__(self):
-        self.config = load_config()
-        self.url = self.config['urls']['ollama-host']
-        self.model = self.config['models']['ollama']
-    
-    def generate_response(self, response_key, params: dict[str, Any]):
-        response = requests.post(url=self.url, json=params)
-        response_text = json.loads(self.combine_streams(response))
-        if response_key:
-            return response_text.get(response_key, "")
-        else:
-            return response_text
-        
-    def get_derivatives_chunks(self, chunk: str):
-        try:
-            params = {
-                "model": self.model,
-                "system": DERIVATIVE_PROMPT,
-                "format": "json",
-                "prompt": chunk,
-                "temperature": 0.85,
-                "top-p": 0.9,
-                "do_sample": True
-            }
-            derivative_chunks = self.generate_response("key-points", params)
+    """Facade for LLM-based content generation tasks.
 
-            if len(derivative_chunks) == 0:
+    Delegates all model I/O to an :class:`~llm.base.LLMBackend` strategy,
+    which is resolved at construction time via :class:`~llm.factory.LLMFactory`.
+
+    Example:
+        cg = ContentGenerator()
+        key_points = await cg.get_derivatives_chunks("Some passage text...")
+    """
+
+    def __init__(self, backend: LLMBackend | None = None) -> None:
+        """Initialise ContentGenerator.
+
+        Args:
+            backend: Optional pre-built :class:`~llm.base.LLMBackend`. When
+                     omitted the factory resolves the backend from config.
+        """
+        config = load_config()
+        self._backend: LLMBackend = backend or LLMFactory.create(config)
+
+    async def get_derivatives_chunks(self, chunk: str) -> list[Any]:
+        """Extract key points from a text chunk.
+
+        Args:
+            chunk: Raw passage text to process.
+
+        Returns:
+            List of key-point strings, or an empty list if none were generated.
+        """
+        try:
+            raw = await self._backend.generate(
+                system=DERIVATIVE_PROMPT,
+                prompt=chunk,
+                temperature=0.85,
+            )
+            derivative_chunks: list[Any] = json.loads(raw).get("key-points", [])
+
+            if not derivative_chunks:
                 logger.warning("Did not generate derivative chunks for given chunk")
-                return []
-
             return derivative_chunks
-        except Exception as e:
-            logger.error(f'{e}: {e.with_traceback}')
+        except Exception as exc:
+            logger.error(f"get_derivatives_chunks failed: {exc}")
+            return []
 
-    def get_qa_pairs(self, text: str):
+    async def get_qa_pairs(self, text: str) -> list[Any]:
+        """Generate question-and-answer pairs from input text.
+
+        Args:
+            text: Source text from which QA pairs are derived.
+
+        Returns:
+            List of QA pair dicts, or an empty list if none were generated.
+        """
         try:
-            params = {
-                "model": self.model,
-                "system": QA_PROMPTS,
-                "format": "json",
-                "prompt": text,
-                "temperature": 0.34,
-                "top-p": 0.9,
-                "do_sample": True
-            }
+            raw = await self._backend.generate(
+                system=QA_PROMPTS,
+                prompt=text,
+                temperature=0.34,
+            )
+            qa_pairs: list[Any] = json.loads(raw).get("questions_and_answers", [])
 
-            qa_pairs = self.generate_response("questions_and_answers", params)
-            
             if not qa_pairs:
-                logger.warning("Did not generate qa pairs for given text")
-                return []
-
-            #Debugging
-            i = 1
-            for point in qa_pairs:
-                print(f'{i} {point}')
-                i+=1
+                logger.warning("Did not generate QA pairs for given text")
             return qa_pairs
-        except Exception as e:
-            logger.error(f'{e}: {e.with_traceback}')
+        except Exception as exc:
+            logger.error(f"get_qa_pairs failed: {exc}")
+            return []
 
+    async def get_chunk_response(self, query: str, chunks: List[str]) -> dict[str, str]:
+        """Answer a user query using the supplied context chunks.
 
-    def combine_streams(self, tokens):
+        Args:
+            query: The user's question.
+            chunks: Retrieved document chunks to use as evidence.
+
+        Returns:
+            Dict with key ``"text_response"`` containing the answer string.
         """
-        Combine streaming responses into a single string.
-        """
+        input_parts = [f"<question>\t{query}\n</question>"]
+        for chunk in chunks:
+            input_parts.append(f"<chunk>\n\t{chunk}\n</chunk>")
+
         try:
-            response_parts = []
-
-            for line in tokens.iter_lines():
-                if line:
-                    try:
-                        data = json.loads(line)
-                    except json.JSONDecodeError as e:
-                        logger.error(f"Failed to decode JSON line: {line}. Error: {e}")
-                        raise ValueError("Malformed JSON in stream.") from e
-
-                    response_parts.append(data.get('response', ''))
-
-                    if data.get("done", False):
-                        break
-
-            return ''.join(response_parts)
-
-        except Exception as e:
-            logger.error(f"An error occurred while combining streams: {e}")
-            raise
-
-
-    def get_chunk_response(self, query, chunks: List[str]) -> str:
-        input_data= [f'<question> /t {query} /t/n </question>']
-        for c in chunks:
-            input_data.append(f'<chunk>/n/t{c}/n</chunk>')
-        try:
-            params = {
-                "model": self.model,
-                "system": RESPONSE_PROMPT,
-                "format": "json",
-                "prompt": '/n'.join(input_data),
-                "temperature": 0.85,
-                "do_sample": True
-            }
-            response = self.generate_response("answer", params)
-
-            return {"text_response":response}
-        except Exception as e:
-            logger.error(f'{e}: {e.with_traceback}')
+            raw = await self._backend.generate(
+                system=RESPONSE_PROMPT,
+                prompt="\n".join(input_parts),
+                temperature=0.85,
+            )
+            answer: str = json.loads(raw).get("answer", "")
+            return {"text_response": answer}
+        except Exception as exc:
+            logger.error(f"get_chunk_response failed: {exc}")
             return {"text_response": "An error occurred while generating the response."}
-
-# cg = ContentGenerator()
-# db = DocumentDatabase(initialize_tables = False)
-# chunks = ''
-# for i in range(100,120):
-#     chunks += db.get_chunk_by_id(i).get("ChunkText")
-# result = cg.get_qa_pairs(chunks)
-

@@ -15,7 +15,6 @@ from docling.datamodel.pipeline_options import PdfPipelineOptions
 from document_database import DocumentDatabase
 from utils.docling_utils import process_tables, process_images, process_forms
 
-
 class PDFParser:
 
     IMAGE_RESOLUTION_SCALE = 2.0
@@ -119,7 +118,7 @@ class PDFParser:
         
         chunk_ids, table_ids, image_ids, form_ids = [], [], [], []
  
-        tables = process_tables(document, self.device,)
+        tables = process_tables(document, self.device)
         if not tables:
             logger.info(f"No valid tables processed or found.")
         else:
@@ -137,7 +136,7 @@ class PDFParser:
             log_ctx.debug(f'Inserted {len(image_ids)} images @ {[img.get('page_no', None) for img in images]}.')
             log_ctx.info(f'Successfully processed {len(image_ids)} images.')
 
-        forms = process_forms(document, file_path)
+        forms = process_forms(document)
         if not forms:
             logger.info(f"No valid forms processed or found.")
         else:

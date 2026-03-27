@@ -14,7 +14,7 @@ class QueryRequest(BaseModel):
     query: str
 
 @app.post("/search")
-def search_documents(request: QueryRequest):
+async def search_documents(request: QueryRequest):
     query_text = request.query  # Get the query text from the request
 
     # Print message in the terminal (for debugging)
@@ -27,7 +27,7 @@ def search_documents(request: QueryRequest):
         hits = [res for res in qdrant_results[:20] if res is not None]
         document_ids = list({res.DocumentId for res in hits})
         chunks = [res.ChunkText for res in hits]
-        response["text_response"] = content_generator.get_chunk_response(query_text, chunks)
+        response["text_response"] = await content_generator.get_chunk_response(query_text, chunks)
         
         query_documents = db.get_document_by_id(document_ids)
         query_forms = db.get_forms_by_document_id(document_ids)
@@ -36,6 +36,7 @@ def search_documents(request: QueryRequest):
             doc_id: doc.model_dump() if doc is not None else None
             for doc_id, doc in query_documents.items()
         }
+
         response["query_forms"] =  [form.model_dump() if form is not None else None
             for form in query_forms]
     return {"response": response}

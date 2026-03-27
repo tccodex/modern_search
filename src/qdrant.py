@@ -17,6 +17,7 @@ from qdrant_client.http import models
 from collections import Counter
 import numpy as np
 from tqdm import tqdm
+from utils.load_config import get_qdrant_host
 
 
 @dataclass
@@ -30,7 +31,7 @@ class ModelConfig:
     memory_threshold: float = 0.9
 
 class QdrantManager:
-    def __init__(self, qdrant_url: str = "http://localhost:6333", timeout: int = 3600, initialize: bool = False):
+    def __init__(self, qdrant_url: str = get_qdrant_host(), timeout: int = 3600, initialize: bool = False):
         self.qdrant_client = QdrantClient(
             url=qdrant_url,
             timeout=timeout,
@@ -122,9 +123,9 @@ class QdrantManager:
                 vectors_config={"tables": models.VectorParams(size=512, distance=models.Distance.COSINE)},
                 hnsw_config=HnswConfigDiff(m=32, ef_construct=150)
             )
-            print("Collections initialized successfully")
+            logger.info("Collections initialized successfully")
         except Exception as e:
-            print(f"Error initializing collections: {e}")
+            logger.error(f"Error initializing collections: {e}")
             raise
         finally:
             self._clean_cuda()
@@ -206,10 +207,10 @@ class QdrantManager:
             #         self.qdrant_client.upsert(collection_name=collection, points=points, wait=True)
             #         self._clean_cuda()
 
-            print("Data upserted successfully to Qdrant collections")
+            logger.info("Data upserted successfully to Qdrant collections")
             return True
         except Exception as e:
-            print(f"Error upserting data to Qdrant: {e}")
+            logger.error(f"Error upserting data to Qdrant: {e}")
             return False
         finally:
             self._clean_cuda()
@@ -267,7 +268,7 @@ class QdrantManager:
            
             return self.get_results(chunk_results)
         except Exception as e:
-            print(f"Error in search: {e}")
+            logger.error(f"Error in search: {e}")
             return {"results": []}
         finally:
             # Clean up resources
@@ -283,14 +284,16 @@ class QdrantManager:
 def get_qdrant():
     """Main function to execute Qdrant operations"""
     try:
-        qdrant_manager = QdrantManager(initialize=True)
+        qdrant_manager = QdrantManager()
         print("Qdrant operations completed successfully")
-        return qdrant_manager
+        if not qdrant_manager._check_collection_status("neo_tax_chunks"):
+            print("No data found in for qdrant collections. Please instantiate QdrantManager() with initialize=True first.")
+            return Optional[QdrantManager]()
+        return Optional[QdrantManager](qdrant_manager)
     except Exception as e:
-        print(f"Error in execute_qdrant: {e}")
+        logger.error(f"Error in execute_qdrant: {e}")
         raise
 
 if __name__ == "__main__":
-    pass
     qdrant = get_qdrant()
     results = qdrant.query_qdrant("Information about taxes?")

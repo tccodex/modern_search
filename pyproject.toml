@@ -15,6 +15,7 @@ dependencies = [
     "langchain-community>=0.3.19",
     "langchain-experimental>=0.3.4",
     "langchain-text-splitters>=0.3.6",
+    "anthropic>=0.40.0",
     "loguru>=0.7.3",
     "matplotlib>=3.10.3",
     "numpy>=2.2.3",
@@ -29,6 +30,7 @@ dependencies = [
     "tdqm>=0.0.1",
     "torch>=2.6.0",
     "tqdm>=4.67.1",
+    "boto3>=1.42.77",
 ]
 
 [build-system]
